@@ -1,6 +1,7 @@
 import copy, io, json, shutil
 from datetime import datetime
 from pathlib import Path
+import altair as alt
 import pandas as pd
 import streamlit as st
 import fdss_engine as fe
@@ -26,6 +27,29 @@ kurang = c.execute("SELECT COUNT(*) FROM calon_pendaftar").fetchone()[0] != c.ex
 c.close()
 if kurang or not lama or lama[0] != h: fe.evaluasi_massal(cfg, DB)
 
+st.markdown("""<style>
+.block-container{padding-top:3.5rem;max-width:1200px}
+.hero{background:linear-gradient(120deg,#0f2a5f,#1d4ed8 60%,#0ea5a4);border-radius:18px;padding:26px 30px;margin-bottom:22px;box-shadow:0 10px 30px rgba(29,78,216,.25)}
+.hero h1{color:#fff;margin:0;padding:0;font-size:1.9rem}.hero p{color:#dbeafe;margin:6px 0 0}
+[data-testid="stMetric"]{border:1px solid rgba(128,128,128,.25);border-left:5px solid #1d4ed8;border-radius:14px;padding:14px 18px;background:rgba(59,130,246,.07)}
+[data-testid="stSidebar"]{border-right:3px solid #1d4ed8}
+.stButton button,.stFormSubmitButton button,.stDownloadButton button{background:#1d4ed8;color:#fff;border:0;border-radius:10px;font-weight:600}
+.stButton button:hover,.stFormSubmitButton button:hover,.stDownloadButton button:hover{background:#0f2a5f;color:#fff}
+[data-testid="stForm"]{border-radius:16px}
+</style>""", unsafe_allow_html=True)
+
+WARNA = {"SANGAT LAYAK":"#16a34a","LAYAK":"#2563eb","DIPERTIMBANGKAN":"#f59e0b","KURANG LAYAK":"#f97316","TIDAK MEMENUHI SYARAT":"#dc2626"}
+def grafik(d, kolom, donat=False):
+    n = d[kolom].value_counts().rename_axis("Kelompok").reset_index(name="Jumlah")
+    warna = alt.Color("Kelompok:N", legend=alt.Legend(orient="bottom", columns=2, title=None) if donat else None,
+                      scale=alt.Scale(domain=list(WARNA), range=list(WARNA.values())) if kolom=="Kategori_FDSS" else alt.Scale(scheme="tableau10"))
+    dasar = alt.Chart(n).encode(color=warna, tooltip=["Kelompok","Jumlah"])
+    ch = (dasar.mark_arc(innerRadius=70, cornerRadius=4).encode(theta="Jumlah:Q") if donat else
+          dasar.mark_bar(cornerRadiusEnd=6).encode(x="Jumlah:Q", y=alt.Y("Kelompok:N", sort="-x", title=None, axis=alt.Axis(labelLimit=200))))
+    st.altair_chart(ch.properties(height=330), use_container_width=True)
+
+BILAH = {"Indeks_Fuzzy": st.column_config.ProgressColumn("Indeks Fuzzy", min_value=0.0, max_value=1.0, format="%.4f")}
+
 def data():
     return fe.evaluasi(fe.baca("calon_pendaftar", DB), cfg)
 
@@ -47,7 +71,10 @@ def login(role):
 
 st.sidebar.title("🎓 KIP Kuliah FDSS")
 menu = st.sidebar.radio("Portal", ["Publik & Transparansi","Calon Pendaftar","Operator Kemahasiswaan","Administrator Utama"])
-st.title(menu)
+SUB = {"Publik & Transparansi":("📊","Statistik seleksi dan cek status kelulusan"),"Calon Pendaftar":("📝","Daftar atau perbarui profil, hasil dihitung langsung"),
+       "Operator Kemahasiswaan":("🔍","Verifikasi berkas, simulasi What-If, dan nominasi"),"Administrator Utama":("⚙️","Aturan bobot, penetapan SK, dan analisis")}
+st.markdown(f'<div class="hero"><h1>{SUB[menu][0]} {menu}</h1><p>{SUB[menu][1]} · KIP Kuliah Universitas Lembah Dempo</p></div>', unsafe_allow_html=True)
+st.sidebar.caption("Fuzzy Decision Support System · 15 kriteria")
 KOL = ["Peringkat","No_Pendaftaran","Nama Siswa","Pilihan Prodi 1","Skor_Pakar","Indeks_Fuzzy","Kategori_FDSS","Status_Peringkat"]
 
 if menu.startswith("Publik"):
@@ -55,7 +82,11 @@ if menu.startswith("Publik"):
     a,b,c_,e = st.columns(4)
     a.metric("Pendaftar", len(d)); b.metric("Lolos administrasi", int((~d.Flag_Gugur).sum()))
     c_.metric("Sangat Layak", int((d.Kategori_FDSS=="SANGAT LAYAK").sum())); e.metric("Gugur administratif", int(d.Flag_Gugur.sum()))
-    st.subheader("Distribusi keputusan FDSS"); st.bar_chart(d.Kategori_FDSS.value_counts())
+    kiri, kanan = st.columns(2)
+    with kiri:
+        st.subheader("Distribusi keputusan"); grafik(d, "Kategori_FDSS", True)
+    with kanan:
+        st.subheader("Pendaftar per prodi"); grafik(d, "Pilihan Prodi 1")
     st.subheader("Cek status")
     no = st.text_input("Nomor pendaftaran (contoh: KIP2026-0001)").strip().upper()
     if no:
@@ -110,7 +141,7 @@ elif menu.startswith("Operator") and login("operator"):
     d = data()
     t1,t2,t3 = st.tabs(["Verifikasi berkas","Simulasi What-If","Nominasi"])
     with t1:
-        st.dataframe(d[KOL+["status_verifikasi","catatan_operator"]], hide_index=True)
+        st.dataframe(d[KOL+["status_verifikasi","catatan_operator"]], hide_index=True, column_config=BILAH)
         no = st.selectbox("Pilih pendaftar", d.No_Pendaftaran)
         r = d[d.No_Pendaftaran==no].iloc[0]
         st.dataframe(r[[k for k in fe.KOLOM]].astype(str).rename("Data"))
@@ -134,13 +165,13 @@ elif menu.startswith("Operator") and login("operator"):
             n0 = int((d.Indeks_Fuzzy>=fm["layak_min"]).sum()); n1 = int(((~s.Flag_Gugur)&(s.Indeks_Fuzzy>=ly)).sum())
             a,b = st.columns(2)
             a.metric("Memenuhi ambang lolos", n1, n1-n0); b.metric("Lolos dalam kuota", min(n1,int(kuota)))
-            st.bar_chart(s.Kategori_FDSS.value_counts())
+            grafik(s, "Kategori_FDSS")
     with t3:
         kuota = st.number_input("Kuota nominasi", 1, 500, 30)
         st.caption("Hanya yang terverifikasi, lolos administrasi, dan indeks ≥ ambang LAYAK. Peringkat kembar di batas kuota ikut semua.")
         ok = d[(d.status_verifikasi=="Terverifikasi") & ~d.Flag_Gugur & (d.Indeks_Fuzzy>=cfg["fuzzy_membership"]["layak_min"])]
         ok = ok[fe.peringkat(ok) <= kuota]
-        st.dataframe(ok[KOL], hide_index=True)
+        st.dataframe(ok[KOL], hide_index=True, column_config=BILAH)
         if st.button("Ekspor ke calon_penerima"):
             c = fe.koneksi(DB); c.execute("DELETE FROM calon_penerima")
             for r in ok.to_dict("records"):
